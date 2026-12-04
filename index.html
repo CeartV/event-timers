@@ -1,0 +1,433 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Event Timers</title>
+<style>
+  :root {
+    --bg: #0f1115; --card: #1a1d24; --line: #2a2f3a; --text: #f2f4f8; --muted: #9aa3b2;
+    --go: #2ecc71; --pause: #f39c12; --stop: #e74c3c; --warn: #f1c40f; --accent: #5b8cff;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--text);
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  body.clear, body.clear html { background: transparent; }
+  .wrap { max-width: 1150px; margin: 0 auto; padding: 20px; }
+  h1 { font-size: 24px; margin: 0 0 6px; }
+  h2 { font-size: 16px; margin: 24px 0 10px; color: var(--muted); font-weight: 600; }
+  p { line-height: 1.5; }
+  .muted { color: var(--muted); }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 16px; }
+  body.clear .card { background: rgba(15,17,21,.75); }
+  .time { font-variant-numeric: tabular-nums; font-weight: 800; letter-spacing: 1px; line-height: 1; }
+  .running .time { color: var(--go); }
+  .low .time { color: var(--warn); }
+  .done .time { color: var(--stop); animation: flash 1s steps(2) infinite; }
+  @keyframes flash { 50% { opacity: .3; } }
+  .tname { font-weight: 700; font-size: 18px; margin-bottom: 8px; overflow-wrap: anywhere; }
+  .tag { display: inline-block; font-size: 12px; padding: 2px 8px; border-radius: 99px; background: #2b313d; color: var(--muted); margin-left: 6px; vertical-align: middle; }
+  button, select, input { font: inherit; }
+  button { border: 0; border-radius: 10px; padding: 9px 14px; background: #2b313d; color: var(--text); cursor: pointer; font-weight: 600; }
+  button:hover:not(:disabled) { filter: brightness(1.2); }
+  button:disabled { opacity: .4; cursor: not-allowed; }
+  button.go { background: var(--go); color: #05250f; }
+  button.pause { background: var(--pause); color: #2b1700; }
+  button.danger { background: #4a1f1f; color: #ffb3b3; }
+  button.accent { background: var(--accent); color: #fff; }
+  input, select { background: #11141a; color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
+  input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 14px; }
+  .grid .time { font-size: clamp(40px, 7vw, 72px); }
+  .big .time { font-size: min(24vw, 220px); text-align: center; margin: 10px 0 20px; }
+  .big .tname { font-size: 28px; text-align: center; }
+  .big .row { justify-content: center; }
+  .big button { font-size: 20px; padding: 14px 26px; }
+  .notice { margin-top: 12px; text-align: center; color: var(--warn); font-weight: 600; }
+  .admin-row { display: grid; grid-template-columns: 1.4fr 110px 100px 120px auto; gap: 8px; align-items: center; margin-bottom: 10px; }
+  .admin-row .time { font-size: 28px; }
+  .admin-row .ctrls { display: flex; flex-wrap: wrap; gap: 6px; }
+  .admin-row .ctrls button { padding: 7px 10px; font-size: 14px; }
+  @media (max-width: 900px) { .admin-row { grid-template-columns: 1fr 1fr; } .admin-row .ctrls { grid-column: 1 / -1; } }
+  .linkbox { word-break: break-all; background: #11141a; border: 1px solid var(--line); border-radius: 8px; padding: 10px; font-family: ui-monospace, Consolas, monospace; font-size: 13px; }
+  #toast { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); background: #2b313d; color: var(--text); padding: 10px 16px; border-radius: 10px; opacity: 0; transition: opacity .2s; pointer-events: none; z-index: 10; }
+  #toast.show { opacity: 1; }
+  label.chk { display: inline-flex; gap: 6px; align-items: center; cursor: pointer; }
+</style>
+</head>
+<body>
+<div id="app"><div class="wrap"><p class="muted">Loading…</p></div></div>
+<div id="toast"></div>
+
+<script type="module">
+// ============================================================
+//  PASTE YOUR FIREBASE CONFIG HERE (from Firebase project settings → Your apps → Web app)
+// ============================================================
+const FIREBASE_CONFIG = {
+  // apiKey: "...",
+  // authDomain: "...",
+  // databaseURL: "...",
+  // projectId: "...",
+  // storageBucket: "...",
+  // messagingSenderId: "...",
+  // appId: "..."
+};
+// ============================================================
+
+import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
+import { getAuth, signInAnonymously, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
+import { getDatabase, ref, onValue, set, update, remove, serverTimestamp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
+
+// ---------- helpers ----------
+const app = document.getElementById("app");
+const params = new URLSearchParams(location.search);
+const BASE = location.origin + location.pathname;
+
+function h(tag, attrs = {}, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (v === false || v == null) continue;
+    if (k === "class") el.className = v;
+    else if (k === "value") el.value = v;
+    else if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+    else el.setAttribute(k, v === true ? "" : v);
+  }
+  for (const c of kids.flat()) {
+    if (c == null || c === false) continue;
+    el.append(c instanceof Node ? c : document.createTextNode(String(c)));
+  }
+  return el;
+}
+
+function randKey(n) {
+  const chars = "abcdefghjkmnpqrstuvwxyz23456789";
+  const a = new Uint8Array(n);
+  crypto.getRandomValues(a);
+  return Array.from(a, b => chars[b % chars.length]).join("");
+}
+
+function fmtSec(s) {
+  const hh = Math.floor(s / 3600), mm = Math.floor((s % 3600) / 60), ss = s % 60;
+  const p = n => String(n).padStart(2, "0");
+  return hh ? `${hh}:${p(mm)}:${p(ss)}` : `${mm}:${p(ss)}`;
+}
+
+// "5" = 5 minutes, "1:30" = 1 min 30 s, "1:00:00" = 1 hour
+function parseDur(str) {
+  const parts = String(str).trim().split(":").map(x => Number(x));
+  if (!parts.length || parts.some(n => !Number.isFinite(n) || n < 0)) return null;
+  if (parts.length === 1) return Math.round(parts[0] * 60) * 1000;
+  let s = 0;
+  for (const n of parts) s = s * 60 + n;
+  return Math.round(s) * 1000;
+}
+
+let toastTimer;
+function toast(msg) {
+  const t = document.getElementById("toast");
+  t.textContent = msg;
+  t.classList.add("show");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => t.classList.remove("show"), 2200);
+}
+
+function copy(text) {
+  navigator.clipboard.writeText(text).then(() => toast("Link copied"), () => prompt("Copy this link:", text));
+}
+
+function fail(msg) {
+  app.replaceChildren(h("div", { class: "wrap" }, h("h1", {}, "Something's not right"), h("p", { class: "muted" }, msg)));
+}
+
+const oops = e => toast("Error: " + (e && e.message ? e.message : e));
+
+// ---------- sound ----------
+let actx = null;
+let soundOn = params.get("sound") !== "0";
+function beep() {
+  if (!soundOn) return;
+  try {
+    actx = actx || new AudioContext();
+    if (actx.state === "suspended") actx.resume();
+    for (let i = 0; i < 3; i++) {
+      const o = actx.createOscillator(), g = actx.createGain(), t0 = actx.currentTime + i * 0.35;
+      o.frequency.value = 880;
+      o.connect(g); g.connect(actx.destination);
+      g.gain.setValueAtTime(0.25, t0);
+      g.gain.exponentialRampToValueAtTime(0.001, t0 + 0.3);
+      o.start(t0); o.stop(t0 + 0.3);
+    }
+  } catch (e) { /* sound not available */ }
+}
+// Browsers only allow sound after a click, so unlock audio on the first click.
+addEventListener("pointerdown", () => { try { actx = actx || new AudioContext(); actx.resume(); } catch (e) {} }, { once: true });
+
+// ---------- firebase ----------
+if (!FIREBASE_CONFIG.apiKey) {
+  fail("This page isn't connected to Firebase yet. Paste your Firebase config into the FIREBASE_CONFIG section near the top of the script in index.html, then upload it again.");
+  throw new Error("Missing Firebase config");
+}
+const fb = initializeApp(FIREBASE_CONFIG);
+const auth = getAuth(fb);
+const db = getDatabase(fb);
+
+let offset = 0;          // difference between this device's clock and Firebase's clock
+let timers = {};
+let settings = {};
+let uid = null;
+let started = false;
+
+onValue(ref(db, ".info/serverTimeOffset"), s => { offset = s.val() || 0; });
+const now = () => Date.now() + offset;
+const tref = id => ref(db, "timers/" + id);
+
+// elapsed time in ms, worked out locally so every screen ticks smoothly
+function cur(t) {
+  return (t.elapsed || 0) + (t.running && t.startedAt ? Math.max(0, now() - t.startedAt) : 0);
+}
+function view(t) {
+  const c = cur(t);
+  if (t.mode === "up") return { text: fmtSec(Math.floor(c / 1000)), done: false, low: false };
+  const rem = Math.max(0, (t.duration || 0) - c);
+  return { text: fmtSec(Math.ceil(rem / 1000)), done: rem <= 0 && (t.duration || 0) > 0, low: rem > 0 && rem <= 10000 };
+}
+function sorted() {
+  return Object.entries(timers).map(([id, t]) => ({ id, ...t })).sort((a, b) => (a.order || 0) - (b.order || 0));
+}
+
+// The database only stores "how much time had passed" + "when it was last started",
+// so writes only happen on button presses, never every second.
+function act(id, kind, amt = 0) {
+  const t = timers[id];
+  if (!t) return Promise.resolve();
+  const c = cur(t);
+  let p;
+  if (kind === "start") {
+    if (t.running) return Promise.resolve();
+    if (t.mode !== "up" && c >= (t.duration || 0)) { toast("Time is up. Reset first."); return Promise.resolve(); }
+    p = update(tref(id), { running: true, startedAt: serverTimestamp() });
+  } else if (kind === "pause") {
+    if (!t.running) return Promise.resolve();
+    p = update(tref(id), { running: false, elapsed: Math.round(c), startedAt: 0 });
+  } else if (kind === "reset") {
+    p = update(tref(id), { running: false, elapsed: 0, startedAt: 0 });
+  } else if (kind === "adjust") {
+    const e = t.mode === "up" ? c + amt : c - amt;
+    p = update(tref(id), { elapsed: Math.max(0, Math.round(e)), startedAt: t.running ? serverTimestamp() : 0 });
+  }
+  return p.catch(oops);
+}
+
+// ---------- ticking ----------
+const wasDone = new Map();
+setInterval(() => {
+  document.querySelectorAll("[data-tid]").forEach(card => {
+    const t = timers[card.dataset.tid];
+    if (!t) return;
+    const v = view(t);
+    const timeEl = card.querySelector(".time");
+    if (timeEl && timeEl.textContent !== v.text) timeEl.textContent = v.text;
+    card.classList.toggle("running", !!t.running && !v.done);
+    card.classList.toggle("low", v.low && !!t.running);
+    card.classList.toggle("done", v.done);
+  });
+  // beep once when a countdown reaches zero (only on views that ask for sound)
+  for (const [id, t] of Object.entries(timers)) {
+    const d = view(t).done;
+    if (wasDone.has(id) && d && !wasDone.get(id) && wantsBeep(id)) beep();
+    wasDone.set(id, d);
+  }
+}, 100);
+let wantsBeep = () => false;
+
+// ---------- data subscriptions ----------
+function subscribe(render) {
+  onValue(ref(db, "timers"), s => { timers = s.val() || {}; render(); }, e => fail("Couldn't read timers: " + e.message));
+  onValue(ref(db, "settings"), s => { settings = s.val() || {}; render(); }, () => {});
+}
+
+// ---------- start ----------
+onAuthStateChanged(auth, u => {
+  if (!u || started) return;
+  uid = u.uid;
+  started = true;
+  route();
+});
+signInAnonymously(auth).catch(e => fail("Couldn't sign in to Firebase (" + e.message + "). Check that Anonymous sign-in is enabled in Firebase → Authentication."));
+
+function route() {
+  if (params.has("setup")) return setupView();
+  if (params.get("admin")) return adminView(params.get("admin"));
+  if (params.get("t") && params.get("k")) return playerView(params.get("t"), params.get("k"));
+  return displayView();
+}
+
+// ---------- SETUP (run once) ----------
+async function setupView() {
+  const key = randKey(28);
+  try {
+    await set(ref(db, "adminKey"), key);
+    await set(ref(db, "admins/" + uid), key);
+  } catch (e) {
+    return fail("Setup has already been done for this database. Use the admin link you saved. (If you lost it, delete the adminKey entry in the Firebase Realtime Database and open this setup page again.)");
+  }
+  const link = BASE + "?admin=" + key;
+  app.replaceChildren(h("div", { class: "wrap" },
+    h("h1", {}, "Setup complete"),
+    h("p", {}, "This is your admin link. It controls every timer. Save it somewhere safe and don't share it."),
+    h("div", { class: "linkbox" }, link),
+    h("div", { class: "row", style: "margin-top:12px" },
+      h("button", { class: "accent", onclick: () => copy(link) }, "Copy admin link"),
+      h("button", { onclick: () => { location.href = link; } }, "Open admin page"))
+  ));
+}
+
+// ---------- ADMIN ----------
+async function adminView(key) {
+  try { await set(ref(db, "admins/" + uid), key); }
+  catch (e) { return fail("That admin link isn't valid."); }
+
+  let keys = {};
+  const rows = new Map(); // id -> { el, sig }
+  const list = h("div");
+  const titleInput = h("input", { placeholder: "Event title (shown on the display)", style: "flex:1;min-width:220px",
+    onchange: e => update(ref(db, "settings"), { title: e.target.value.trim() }).catch(oops) });
+  const showOthers = h("input", { type: "checkbox",
+    onchange: e => update(ref(db, "settings"), { showOthers: e.target.checked }).catch(oops) });
+
+  const all = kind => Promise.all(sorted().map(t => act(t.id, kind)));
+  const lockAll = v => Promise.all(sorted().map(t => update(tref(t.id), { locked: v }))).catch(oops);
+  const displayLink = BASE + "?display";
+
+  app.replaceChildren(h("div", { class: "wrap" },
+    h("h1", {}, "Timer admin"),
+    h("p", { class: "muted" }, "You control every timer here. Each person gets their own link, which only controls their timer."),
+    h("div", { class: "row" }, titleInput, h("label", { class: "chk" }, showOthers, "Players can see the other timers")),
+    h("h2", {}, "Everyone"),
+    h("div", { class: "row" },
+      h("button", { class: "accent", onclick: addTimer }, "+ Add timer"),
+      h("button", { class: "go", onclick: () => all("start") }, "Start all"),
+      h("button", { class: "pause", onclick: () => all("pause") }, "Pause all"),
+      h("button", { onclick: () => { if (confirm("Reset every timer?")) all("reset"); } }, "Reset all"),
+      h("button", { onclick: () => lockAll(true) }, "🔒 Lock all"),
+      h("button", { onclick: () => lockAll(false) }, "🔓 Unlock all"),
+      h("button", { onclick: () => copy(displayLink) }, "Copy display link (OBS)")),
+    h("h2", {}, "Timers"),
+    list,
+    h("p", { class: "muted", style: "margin-top:20px;font-size:14px" },
+      "Duration: type minutes (5), minutes:seconds (1:30) or hours:minutes:seconds (1:00:00). ",
+      "\"New link\" makes that person's old link stop working.")
+  ));
+
+  async function addTimer() {
+    const id = randKey(8), k = randKey(20);
+    try {
+      await set(ref(db, "keys/" + id), k);
+      await set(tref(id), { name: "Timer " + (Object.keys(timers).length + 1), mode: "down", duration: 5 * 60000,
+        elapsed: 0, running: false, startedAt: 0, locked: false, order: Date.now() });
+    } catch (e) { oops(e); }
+  }
+
+  function makeRow(t) {
+    const link = keys[t.id] ? `${BASE}?t=${t.id}&k=${keys[t.id]}` : null;
+    return h("div", { class: "card admin-row", "data-tid": t.id },
+      h("input", { value: t.name || "", onchange: e => update(tref(t.id), { name: e.target.value.trim() || "Timer" }).catch(oops) }),
+      h("select", { onchange: e => update(tref(t.id), { mode: e.target.value }).catch(oops) },
+        h("option", { value: "down", selected: t.mode !== "up" }, "Countdown"),
+        h("option", { value: "up", selected: t.mode === "up" }, "Stopwatch")),
+      h("input", { value: fmtSec(Math.round((t.duration || 0) / 1000)), title: "Countdown length", disabled: t.mode === "up",
+        onchange: e => { const ms = parseDur(e.target.value); if (ms == null) return toast("Couldn't read that time"); update(tref(t.id), { duration: ms }).catch(oops); } }),
+      h("div", { class: "time" }, "--:--"),
+      h("div", { class: "ctrls" },
+        h("button", { class: "go", onclick: () => act(t.id, "start") }, "Start"),
+        h("button", { class: "pause", onclick: () => act(t.id, "pause") }, "Pause"),
+        h("button", { onclick: () => act(t.id, "reset") }, "Reset"),
+        h("button", { onclick: () => act(t.id, "adjust", -30000) }, "−30s"),
+        h("button", { onclick: () => act(t.id, "adjust", 30000) }, "+30s"),
+        h("button", { onclick: () => update(tref(t.id), { locked: !t.locked }).catch(oops) }, t.locked ? "🔓 Unlock" : "🔒 Lock"),
+        h("button", { class: "accent", disabled: !link, onclick: () => copy(link) }, "Copy link"),
+        h("button", { onclick: () => { if (confirm("Make a new link? Their old link will stop working.")) set(ref(db, "keys/" + t.id), randKey(20)).catch(oops); } }, "New link"),
+        h("button", { class: "danger", onclick: () => { if (confirm(`Delete "${t.name}"?`)) { remove(tref(t.id)).catch(oops); remove(ref(db, "keys/" + t.id)).catch(oops); } } }, "Delete"))
+    );
+  }
+
+  // Rows are only rebuilt when their settings change, so typing in a box isn't interrupted
+  function render() {
+    if (document.activeElement !== titleInput) titleInput.value = settings.title || "";
+    showOthers.checked = !!settings.showOthers;
+    const items = sorted();
+    const seen = new Set();
+    items.forEach(t => {
+      seen.add(t.id);
+      const sig = JSON.stringify([t.name, t.mode, t.duration, t.locked, keys[t.id]]);
+      let r = rows.get(t.id);
+      const editing = r && r.el.contains(document.activeElement) && document.activeElement.tagName !== "BUTTON";
+      if (!r || (r.sig !== sig && !editing)) {
+        const el = makeRow(t);
+        if (r) r.el.replaceWith(el);
+        r = { el, sig };
+        rows.set(t.id, r);
+      }
+      list.append(r.el); // keeps order
+    });
+    for (const [id, r] of rows) if (!seen.has(id)) { r.el.remove(); rows.delete(id); }
+    if (!items.length) list.replaceChildren(h("p", { class: "muted" }, "No timers yet. Click \"+ Add timer\"."));
+    else list.querySelectorAll(":scope > p").forEach(p => p.remove());
+  }
+
+  onValue(ref(db, "keys"), s => { keys = s.val() || {}; render(); }, e => oops(e));
+  subscribe(render);
+}
+
+// ---------- PLAYER (one timer) ----------
+async function playerView(id, key) {
+  try { await set(ref(db, `claims/${id}/${uid}`), key); }
+  catch (e) { return fail("This timer link isn't valid. It may have been replaced, so ask the host for a new one."); }
+  wantsBeep = tid => tid === id;
+
+  function render() {
+    const t = timers[id];
+    if (!t) return app.replaceChildren(h("div", { class: "wrap" }, h("h1", {}, "This timer was removed by the host.")));
+    const locked = !!t.locked;
+    const others = settings.showOthers ? sorted().filter(o => o.id !== id) : [];
+    app.replaceChildren(h("div", { class: "wrap" },
+      settings.title ? h("p", { class: "muted", style: "text-align:center;margin:0" }, settings.title) : null,
+      h("div", { class: "card big", "data-tid": id, style: "margin-top:10px" },
+        h("div", { class: "tname" }, t.name || "Timer", h("span", { class: "tag" }, t.mode === "up" ? "Stopwatch" : "Countdown")),
+        h("div", { class: "time" }, view(t).text),
+        h("div", { class: "row" },
+          h("button", { class: "go", disabled: locked, onclick: () => act(id, "start") }, "Start"),
+          h("button", { class: "pause", disabled: locked, onclick: () => act(id, "pause") }, "Pause"),
+          h("button", { disabled: locked, onclick: () => act(id, "reset") }, "Reset")),
+        locked ? h("div", { class: "notice" }, "🔒 Locked by the host") : null,
+        h("div", { class: "row", style: "margin-top:14px" },
+          h("label", { class: "chk muted" }, h("input", { type: "checkbox", checked: soundOn, onchange: e => { soundOn = e.target.checked; } }), "Beep when time's up"))),
+      others.length ? h("h2", {}, "Other timers") : null,
+      others.length ? h("div", { class: "grid" }, others.map(o =>
+        h("div", { class: "card", "data-tid": o.id }, h("div", { class: "tname" }, o.name || "Timer"), h("div", { class: "time" }, view(o).text)))) : null
+    ));
+  }
+  subscribe(render);
+}
+
+// ---------- DISPLAY (read-only, for OBS) ----------
+function displayView() {
+  if (params.get("bg") === "none") document.body.classList.add("clear");
+  const only = params.get("only");
+  wantsBeep = () => params.get("sound") === "1";
+  function render() {
+    const items = sorted().filter(t => !only || t.id === only);
+    app.replaceChildren(h("div", { class: "wrap" },
+      settings.title && !params.has("notitle") ? h("h1", { style: "text-align:center;margin-bottom:16px" }, settings.title) : null,
+      items.length
+        ? h("div", { class: "grid" }, items.map(t =>
+            h("div", { class: "card", "data-tid": t.id }, h("div", { class: "tname" }, t.name || "Timer"), h("div", { class: "time" }, view(t).text))))
+        : h("p", { class: "muted", style: "text-align:center" }, "No timers yet.")
+    ));
+  }
+  subscribe(render);
+}
+</script>
+</body>
+</html>
